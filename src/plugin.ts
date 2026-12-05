@@ -36,10 +36,10 @@ function asPluginResult(result: PluginOnRequestResult<HttpRequestInput>): Plugin
 
 /**
  * @ru Объединяет генерацию Content-Digest и опциональную HMAC-подпись в один
- * HyperTTP-плагин. Без параметров добавляет только заголовок Content-Digest с SHA-256:
+ * HyperTTP-плагин. Без параметров добавляет только заголовок Content-Digest с SHA-384:
  * HMAC включается исключительно при явной передаче секрета.
  * @en Combines Content-Digest generation and optional HMAC signing into one
- * HyperTTP plugin. Without options it adds only a SHA-256 Content-Digest header:
+ * HyperTTP plugin. Without options it adds only a SHA-384 Content-Digest header:
  * HMAC is enabled only when a secret is explicitly provided.
  *
  * @example
@@ -65,6 +65,12 @@ export function withCrypto(options?: WithCryptoOptions): HyperPlugin {
   let digestPlugin: ReturnType<typeof contentDigest> | undefined;
   let hmacPlugin: ReturnType<typeof hmacSigner> | undefined;
 
+  /**
+   * @ru Настраивает дочерние плагины только при смене объекта конфигурации.
+   * @en Configures child plugins only when the configuration object changes.
+   * @param nextOptions - Effective crypto configuration.
+   * @returns Nothing.
+   */
   function configure(nextOptions: WithCryptoOptions): void {
     if (configuredOptions === nextOptions) return;
 
@@ -79,19 +85,29 @@ export function withCrypto(options?: WithCryptoOptions): HyperPlugin {
     setup(context) {
       configure(options ?? context.config.crypto ?? defaultOptions);
     },
-    async onRequest(request, context, requestContext) {
-      if (!isCryptoRequest(request)) return request;
+    onRequest(request, context, requestContext) {
+      try {
+        if (!isCryptoRequest(request)) return request;
 
-      configure(options ?? context?.config.crypto ?? defaultOptions);
-      const cryptoRequest = request as unknown as SendRequest<HttpRequestInput>;
-      const digested = digestPlugin?.onRequest
-        ? await digestPlugin.onRequest(cryptoRequest, context, requestContext)
-        : cryptoRequest;
-      if (!digested || !("input" in digested) || !hmacPlugin?.onRequest) {
-        return asPluginResult(digested);
+        configure(options ?? context?.config.crypto ?? defaultOptions);
+        const cryptoRequest = request as unknown as SendRequest<HttpRequestInput>;
+        const digested = digestPlugin?.onRequest
+          ? digestPlugin.onRequest(cryptoRequest, context, requestContext)
+          : cryptoRequest;
+
+        // Preserve the digest hook's result directly when no continuation is needed.
+        const hmacOnRequest = hmacPlugin?.onRequest;
+        if (!hmacOnRequest) {
+          return digested as PluginOnRequestResult | Promise<PluginOnRequestResult>;
+        }
+
+        return Promise.resolve(digested).then((digestResult) => {
+          if (!digestResult || !("input" in digestResult)) return asPluginResult(digestResult);
+          return hmacOnRequest(digestResult, context, requestContext);
+        }) as Promise<PluginOnRequestResult>;
+      } catch (error) {
+        return Promise.reject(error);
       }
-
-      return asPluginResult(await hmacPlugin.onRequest(digested, context, requestContext));
     },
   };
 }

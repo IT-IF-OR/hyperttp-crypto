@@ -6,8 +6,10 @@ import type { HmacSignerOptions, HttpRequestInput } from "../types/index.js";
 const encoder = new TextEncoder();
 
 /**
- * @ru Создаёт HyperTTP-плагин, который подписывает каноническое представление запроса через HMAC.
- * @en Creates a HyperTTP plugin that signs the canonical request representation using HMAC.
+ * @ru Подписывает канонический REST-запрос через HMAC; по умолчанию SHA-384.
+ * Ключ импортируется лениво и переиспользуется экземпляром плагина.
+ * @en Signs the canonical REST request using HMAC; defaults to SHA-384.
+ * The key is imported lazily and reused by the plugin instance.
  *
  * @example
  * client.use(
@@ -18,17 +20,22 @@ const encoder = new TextEncoder();
  *   }),
  * );
  *
- * @param options HMAC secret, algorithm, and header configuration.
+ * @param options - HMAC secret, algorithm, and header configuration.
  * @returns A HyperTTP request-format plugin. Register after body and signed-header transformations.
  */
 export function hmacSigner(options: HmacSignerOptions): HyperPlugin<HttpRequestInput> {
-  const algorithm = options.algorithm ?? "SHA-256";
+  const algorithm = options.algorithm ?? "SHA-384";
   const headerName = options.headerName ?? "x-signature";
   const timestampHeader = options.timestampHeaderName ?? "x-timestamp";
   const nonceHeader = options.nonceHeaderName;
 
   let cachedCryptoKey: Promise<CryptoKey> | null = null;
 
+  /**
+   * @ru Импортирует и кэширует ключ HMAC для экземпляра плагина.
+   * @en Imports and caches the HMAC key for this plugin instance.
+   * @returns A promise for the signing key.
+   */
   function getCryptoKey(): Promise<CryptoKey> {
     if (!cachedCryptoKey) {
       const keyData =
@@ -65,7 +72,6 @@ export function hmacSigner(options: HmacSignerOptions): HyperPlugin<HttpRequestI
         includeHeaders: options.includeHeaders,
       });
 
-      // 3. Вычисление подписи через Web Crypto
       const key = await getCryptoKey();
       const signatureBuffer = await crypto.subtle.sign(
         "HMAC",
@@ -73,7 +79,6 @@ export function hmacSigner(options: HmacSignerOptions): HyperPlugin<HttpRequestI
         encoder.encode(canonicalString),
       );
 
-      // 4. Мутация заголовков запроса
       const headers = new Headers(req.input.headers);
       headers.set(timestampHeader, timestamp);
       if (nonceHeader && nonce) {
